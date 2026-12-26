@@ -1,0 +1,69 @@
+name: Firmware
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit tests (native)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install PlatformIO
+        run: pip install platformio==6.2.0
+      - name: Run unit tests
+        run: pio test -e native
+
+  build:
+    name: Build ESP32-WROVER-E firmware
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+      - name: Install PlatformIO and esptool
+        run: pip install platformio==6.2.0 esptool==4.8.1
+      - name: Compile
+        run: pio run -e esp32-wrover-e
+      - name: Collect binaries
+        run: |
+          set -euo pipefail
+          out=artifact
+          build=.pio/build/esp32-wrover-e
+          mkdir -p "$out"
+          cp "$build"/{bootloader.bin,partitions.bin,firmware.bin,firmware.elf} "$out"/
+          boot_app0=$(find ~/.platformio/packages -path '*tools/partitions/boot_app0.bin' | head -n 1)
+          cp "$boot_app0" "$out"/
+          esptool.py --chip esp32 merge_bin -o "$out"/slipangle-merged.bin \
+            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 "$out"/bootloader.bin \
+            0x8000 "$out"/partitions.bin \
+            0xe000 "$out"/boot_app0.bin \
+            0x10000 "$out"/firmware.bin
+          (cd "$out" && sha256sum *.bin > SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: slipangle-firmware-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+      - name: Report failure
+        if: failure()
+        run: |
+          echo "::error::Firmware build failed - open the first failing step above."
+          echo "### Firmware build failed" >> "$GITHUB_STEP_SUMMARY"
